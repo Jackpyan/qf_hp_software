@@ -21,6 +21,7 @@
 #include "MIOT.h"
 #include "WiFiManager.h"
 #include "user_datas.h"
+#include "dual_temp.h"
 
 #include "uart_cmd.h"
 #include "key_value_transation.h"

@@ -13,6 +13,7 @@ typedef enum
     iot_menu_num,            // 物联网
     oled_light_menu_num,     // 屏幕亮度
     fan_set_menu_num,        // 风扇设置
+    manual_fan_menu_num,     // 风扇开关（原主界面双击）
     enc_mode_menu_num,       // 旋转方向
     ui_style_menu_num,       // 界面风格
     pid_menu_num,            // 参数整定
@@ -33,7 +34,7 @@ static user_datas_t user_datas_tmp;
 
 extern void PWM_PID_SYNC();
 
-const char *page2_str_ptr[2][14] = {
+const char *page2_str_ptr[2][15] = {
     {"温控模式",
      "回流参数",
      "恒温参数",
@@ -41,6 +42,7 @@ const char *page2_str_ptr[2][14] = {
      "物联网",
      "屏幕亮度",
      "风扇设置",
+     "风扇开关",
      "旋转方向",
      "界面风格",
      "参数整定",
@@ -55,6 +57,7 @@ const char *page2_str_ptr[2][14] = {
      "物聯網",
      "屏幕亮度",
      "風扇設置",
+     "風扇開關",
      "旋轉方向",
      "界面風格",
      "參數整定",
@@ -72,6 +75,7 @@ const unsigned char *page2_bmp_ptr[] = {
     page2_bmp_temp,
     page2_bmp_iot,
     page2_bmp_light,
+    page2_bmp_fan,
     page2_bmp_fan,
     page2_bmp_enc_rotation,
     page2_bmp_ui_style,
@@ -97,6 +101,25 @@ static const char *menu1_option_t[] = {"摄", "攝"};
 static int8_t temp_mode0_option = 0; // 回流曲线设置项 0：活性区温度 1：活性区时间 2：回流区温度 3：回流区时间, 4：保存 5：丢弃
 
 static const char *menu2_option0[] = {"分钟", "分鐘"};
+static const char *menu2_temp_label[2][2] = {{"恒温温度1", "恒温温度2"}, {"恆溫溫度1", "恆溫溫度2"}};
+static const char *menu2_time_label[] = {"恒温时长", "恆溫時長"};
+static const char *const_temp_label[2][2] = {{"恒温1", "恒温2"}, {"恆溫1", "恆溫2"}};
+static const char *manual_fan_option0_0[] = {"开启风扇", "開啟風扇"};
+static const char *manual_fan_option0_1[] = {"关闭风扇", "關閉風扇"};
+static int8_t const_temp_option = 0; // 恒温参数子项 0:温度1 1:温度2 2:时长
+
+// 恒温模式小尺寸加热指示（8x12，避免与“恒温1/2”标签重叠）
+static const unsigned char bmp_heat_small[] = {
+    8, 12,
+    0xC0, 0xF8, 0x0E, 0x87, 0x7C, 0xF8, 0xE0, 0x00, 0x00, 0x01, 0x03, 0x07, 0x03, 0x01, 0x00, 0x00};
+
+static void draw_mode_title(int8_t x, int8_t y, uint8_t temp_mode)
+{
+    if (temp_mode == Re_So)
+        oled.chinese(x, y, "回流", 16, 1, 0);
+    else
+        oled.str(x, y, const_temp_label[user_datas.ui_style][dual_temp_get_active()], 16, 1, 0);
+}
 
 static const char *menu3_option0_0[] = {"功能已关闭", "功能已關閉"};
 static const char *menu3_option0_1[] = {"功能已开启", "功能已開啟"};
@@ -151,6 +174,7 @@ void UI::run_task()
     case 1:
         temp_move();
         temp_mode_move();
+        temp_slot_move();
         heat_move();
         temp_time_switch();
         if (show_warning_flg)
@@ -242,8 +266,20 @@ void UI::page1_key(ec11_task_result_type ec_type, int16_t ec_value) // 主界面
             ec11.speed_up(false);
             break;
         case sw_double:
-            pwm.fan_state = !pwm.fan_state;
-            pwm.fan(pwm.fan_state);
+            if (user_datas.pwm_temp_mode == Co_Temp)
+            {
+                // 恒温模式：双击切换恒温1/恒温2（加热中允许热切换）
+                dual_temp_switch();
+                temp_slot_flg = 1;
+                eeprom.write_flg = 1;
+                if (pwm.power)
+                    pwm.temp_target_reset();
+            }
+            else
+            {
+                pwm.fan_state = !pwm.fan_state;
+                pwm.fan(pwm.fan_state);
+            }
             break;
 
         default:
@@ -254,13 +290,17 @@ void UI::page1_key(ec11_task_result_type ec_type, int16_t ec_value) // 主界面
     {
         if (user_datas.pwm_temp_mode)
         {
+            int16_t old_temp = user_datas.pwm_temp_buf;
             user_datas.pwm_temp_buf += ec_value;
 
             if (user_datas.pwm_temp_buf > user_datas.adc_hotbed_max_temp)
                 user_datas.pwm_temp_buf = user_datas.adc_hotbed_max_temp;
             else if (user_datas.pwm_temp_buf < 40)
                 user_datas.pwm_temp_buf = 40;
-            eeprom.write_flg = 1;
+            if (pwm.power && user_datas.pwm_temp_buf != old_temp)
+                pwm.temp_target_reset();
+            if (user_datas.pwm_temp_buf != old_temp)
+                eeprom.write_flg = 1;
             if (show_temp_mode != show_set_temp)
             {
                 show_temp_mode = show_set_temp;
@@ -312,6 +352,8 @@ void UI::page2_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面2�
 
             if (page2_menu_num == fan_set_menu_num)
                 set_var_tmp = user_datas.fan_auto_flg;
+            else if (page2_menu_num == manual_fan_menu_num)
+                set_var_tmp = pwm.get_fan_sta() ? 1 : 0;
             else if (page2_menu_num == resume_factory_menu_num)
                 set_var_tmp = 0;
             else if (page2_menu_num == enc_mode_menu_num)
@@ -331,6 +373,10 @@ void UI::page2_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面2�
             else if (page2_menu_num == pid_menu_num)
             {
                 app_pid_option = 0;
+            }
+            else if (page2_menu_num == set_temp_time_menu_num)
+            {
+                const_temp_option = 0;
             }
             user_datas_tmp = user_datas;
             break;
@@ -486,6 +532,25 @@ void UI::page3_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面3�
                 return;
             }
 
+            if (page2_menu_num == manual_fan_menu_num)
+            {
+                pwm.fan(set_var_tmp == 1);
+                page3_push_back();
+                return;
+            }
+
+            if (page2_menu_num == set_temp_time_menu_num)
+            {
+                if (!page3_switch_flg)
+                {
+                    const_temp_option++;
+                    if (const_temp_option >= 3)
+                        const_temp_option = 0;
+                    page3_switch_flg = 1;
+                }
+                return;
+            }
+
             if (page2_menu_num == pid_menu_num)
             {
                 app_pid_option++;
@@ -495,7 +560,6 @@ void UI::page3_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面3�
             }
 
             if (page2_menu_num == fan_set_menu_num ||
-                page2_menu_num == set_temp_time_menu_num ||
                 page2_menu_num == oled_light_menu_num ||
                 page2_menu_num == use_menu_num ||
                 page2_menu_num == resume_factory_menu_num ||
@@ -599,12 +663,35 @@ void UI::page3_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面3�
         }
         break;
 
-    case set_temp_time_menu_num: // 恒温参数
-        user_datas.pwm_temp_mode1_time += ec_value;
-        if (user_datas.pwm_temp_mode1_time < 0)
-            user_datas.pwm_temp_mode1_time = 999;
-        else if (user_datas.pwm_temp_mode1_time > 999)
-            user_datas.pwm_temp_mode1_time = 0;
+    case set_temp_time_menu_num: // 恒温参数：温度1 / 温度2 / 恒温时长
+        if (!page3_switch_flg)
+        {
+            if (const_temp_option < 2)
+            {
+                int16_t tmp_temp = dual_temp_get(const_temp_option);
+                int16_t new_temp = dual_temp_clamp(tmp_temp + ec_value);
+                if (new_temp != tmp_temp)
+                {
+                    dual_temp_set(const_temp_option, new_temp);
+                    if (const_temp_option == dual_temp_get_active() && pwm.power && user_datas.pwm_temp_mode == Co_Temp)
+                        pwm.temp_target_reset();
+                    eeprom.write_flg = 1;
+                }
+            }
+            else
+            {
+                user_datas.pwm_temp_mode1_time += ec_value;
+                if (user_datas.pwm_temp_mode1_time < 0)
+                    user_datas.pwm_temp_mode1_time = 999;
+                else if (user_datas.pwm_temp_mode1_time > 999)
+                    user_datas.pwm_temp_mode1_time = 0;
+            }
+        }
+        break;
+
+    case manual_fan_menu_num:
+        set_var_tmp = !set_var_tmp;
+        circle_move_buf = set_var_tmp | 0x2;
         break;
 
     case iot_menu_num: // iot
@@ -689,6 +776,12 @@ void UI::page3_key(ec11_task_result_type ec_type, int16_t ec_value) // 界面3�
                 user_datas.adc_hotbed_max_temp = 240;
             else if (user_datas.adc_hotbed_max_temp > 350)
                 user_datas.adc_hotbed_max_temp = 350;
+            if (dual_temp_clamp_all())
+            {
+                if (pwm.power && user_datas.pwm_temp_mode == Co_Temp)
+                    pwm.temp_target_reset();
+                eeprom.write_flg = 1;
+            }
         }
         break;
         case 2:
@@ -858,11 +951,17 @@ void UI::show_page(short x, short y, uint8_t page)
             show_temp(x, y, 0, 0);
         oled.xy_set(0, 0, 128, 4);
         if (user_datas.pwm_temp_mode == Re_So)
+        {
             oled.chinese(69, y, "回流", 16, 1, 0);
+            if (pwm.power)
+                oled.BMP(95, y + 2, 32, 28, heating, 1);
+        }
         else
-            oled.chinese(69, y, "恒温", 16, 1, 0);
-        if (pwm.power)
-            oled.BMP(95, y + 2, 32, 28, heating, 1);
+        {
+            oled.str(69, y, const_temp_label[user_datas.ui_style][dual_temp_get_active()], 16, 1, 0);
+            if (pwm.power)
+                oled.BMP(109, y + 4, bmp_heat_small);
+        }
 
         if (pwm.get_fan_sta())
         {
@@ -900,17 +999,22 @@ void UI::show_page(short x, short y, uint8_t page)
             }
             break;
 
-        case set_temp_time_menu_num:                 // 恒温时长
-            if (user_datas.pwm_temp_mode1_time == 0) // 无限时长
+        case set_temp_time_menu_num: // 恒温参数（温度1/温度2/时长）
+            if (const_temp_option < 2)
+            {
+                oled.str(28, y, menu2_temp_label[user_datas.ui_style][const_temp_option], 16, 1, 0);
+                oled.num(68, y + 16, dual_temp_get(const_temp_option), 3, 16, RIGHT, 1);
+                oled.chinese(68, y + 16, menu1_option_t[user_datas.ui_style], 16, 1, 0);
+            }
+            else if (user_datas.pwm_temp_mode1_time == 0) // 无限时长
             {
                 oled.BMP(y, bmp_infinite);
             }
             else
             {
-                ui.show_temp_mode = show_temp_mode1_time;
-                show_temp(12, y, 0, 0);
-                oled.chinese(84, y + 16, menu2_option0[user_datas.ui_style], 16, 1, 0);
-                ui.show_temp_mode = mode_tmp;
+                oled.chinese(32, y, menu2_time_label[user_datas.ui_style], 16, 1, 0);
+                oled.num(60, y + 16, user_datas.pwm_temp_mode1_time, 3, 16, RIGHT, 1);
+                oled.chinese(60, y + 16, menu2_option0[user_datas.ui_style], 16, 1, 0);
             }
             break;
         case iot_menu_num: // 物联网
@@ -960,6 +1064,15 @@ void UI::show_page(short x, short y, uint8_t page)
             oled.chinese(0, y, app_fan_option0_0[user_datas.ui_style], 16, 1, 0);
             oled.chinese(0, y + 16, app_fan_option0_1[user_datas.ui_style], 16, 1, 0);
             if (user_datas.fan_auto_flg == 1)
+                oled.BMP(118, y + 4, circle_kong);
+            else
+                oled.BMP(118, y + 20, circle_kong);
+            break;
+
+        case manual_fan_menu_num: // 风扇开关
+            oled.chinese(0, y, manual_fan_option0_0[user_datas.ui_style], 16, 1, 0);
+            oled.chinese(0, y + 16, manual_fan_option0_1[user_datas.ui_style], 16, 1, 0);
+            if (set_var_tmp == 1)
                 oled.BMP(118, y + 4, circle_kong);
             else
                 oled.BMP(118, y + 20, circle_kong);
@@ -1201,6 +1314,8 @@ void UI::heat_move()
     if (!heat_flg)
         return;
     heat_flg = 0;
+    if (user_datas.pwm_temp_mode != Re_So) // 恒温模式使用小尺寸加热图标，无滑入动画
+        return;
     int8_t y;
     if (pwm.power)
         y = 32;
@@ -1229,21 +1344,33 @@ void UI::temp_mode_move()
         return;
     temp_mode_flg = 0;
     int8_t y = 0;
+    uint8_t now_mode = user_datas.pwm_temp_mode;
     oled.xy_set(0, 0, 128, 2);
     for (y = 0; y >= -16; y--)
     {
-        oled.choose_clr(69, 0, 32, 2);
-        if (user_datas.pwm_temp_mode == Re_So)
-        {
-            oled.chinese(69, y + 16, "回流", 16, 1, 0);
-            oled.chinese(69, y, "恒温", 16, 1, 0);
-        }
-        else
-        {
-            oled.chinese(69, y, "回流", 16, 1, 0);
-            oled.chinese(69, y + 16, "恒温", 16, 1, 0);
-        }
-        oled.choose_refresh(69, 0, 32, 2);
+        oled.choose_clr(69, 0, 48, 2);
+        draw_mode_title(69, y, !now_mode);
+        draw_mode_title(69, y + 16, now_mode);
+        oled.choose_refresh(69, 0, 48, 2);
+        delay(8);
+    }
+}
+
+void UI::temp_slot_move()
+{
+    if (!temp_slot_flg)
+        return;
+    temp_slot_flg = 0;
+    int8_t y;
+    uint8_t new_slot = dual_temp_get_active();
+    uint8_t old_slot = new_slot ^ 0x01;
+    oled.xy_set(0, 0, 128, 2);
+    for (y = 0; y >= -16; y--)
+    {
+        oled.choose_clr(69, 0, 48, 2);
+        oled.str(69, y, const_temp_label[user_datas.ui_style][old_slot], 16, 1, 0);
+        oled.str(69, y + 16, const_temp_label[user_datas.ui_style][new_slot], 16, 1, 0);
+        oled.choose_refresh(69, 0, 48, 2);
         delay(8);
     }
 }

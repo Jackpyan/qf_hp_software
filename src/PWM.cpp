@@ -39,7 +39,10 @@ void PWM::begin()
     kpv = user_datas.kp, kiv = user_datas.ki, kdv = user_datas.kd, kiv_high = user_datas.kih;
 
     if (user_datas.pwm_temp_mode == Co_Temp)
+    {
         temp_time_buf = user_datas.pwm_temp_mode1_time;
+        need_set_temp = user_datas.pwm_temp_buf;
+    }
     else
     {
         temp_reached_flg = 0;
@@ -88,7 +91,9 @@ void PWM::temp_set()
 
     if (user_datas.pwm_temp_mode == Co_Temp) // 恒温模式
     {
-        need_set_temp = user_datas.pwm_temp_buf;                                  // 设定恒温值
+        if (need_set_temp != user_datas.pwm_temp_buf) // 旋钮/切槽/App/串口改温
+            temp_target_reset();                      // 统一重置达温、倒计时与PID过渡
+        need_set_temp = user_datas.pwm_temp_buf;      // 设定恒温值
         if (adc.now_temp >= user_datas.pwm_temp_buf && temp_reached_flg == false) // 到达指定温度
         {
             if (ui.temp_time_switch_flg == false && user_datas.pwm_temp_mode1_time != 0) // 切换显示剩余时间
@@ -189,6 +194,19 @@ void PWM::temp_set()
 #ifdef DEBUG
     // Serial.println(high_time); // 打印占空比
 #endif
+}
+
+void PWM::temp_target_reset()
+{
+    temp_time_buf = user_datas.pwm_temp_mode1_time;
+    temp_reached_flg = false;
+    min_count = 0;
+    ui.temp_time_switch_flg = false;
+    ek[0] = 0;
+    ek[1] = 0;
+    ek[2] = 0;
+    pwm_buf_f = 0;
+    need_set_temp = user_datas.pwm_temp_buf;
 }
 
 void PWM::fan(bool sta)

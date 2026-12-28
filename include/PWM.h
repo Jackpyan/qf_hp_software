@@ -19,6 +19,7 @@ public:
     void begin();
     void end();
     void temp_set();
+    void temp_target_reset(); // 恒温目标变化时重置达温标志、倒计时与PID过渡状态
     void fan(bool sta);
     bool get_fan_sta();
     void fan_chek();

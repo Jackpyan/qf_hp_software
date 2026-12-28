@@ -51,6 +51,7 @@ public:
     uint8_t temp_move_flg = 0; // 温度显示切换标志
     uint8_t temp_mode_flg = 0; // 加热模式切换标志
     uint8_t heat_flg = 0;      // 加热开关切换标志
+    bool temp_slot_flg = 0;    // 恒温槽位切换动画标志
     bool page_switch_flg = 1;  // 界面切换标志
     int8_t switch_buf = sure;
     bool temp_time_switch_flg = 0;
@@ -63,6 +64,7 @@ private:
     void show_page(short x, short y, uint8_t page);
     void temp_move();
     void temp_mode_move();
+    void temp_slot_move();
     void heat_move();
     void page2_move();
     void page3_switch();
